@@ -1,0 +1,177 @@
+# claude-cloud-mem
+
+A small self-hosted server that gives your AI coding sessions one shared memory across all your machines. Work on a
+laptop, continue on a server, and look up what was done, decided or fixed on either one.
+
+It has two parts:
+
+| Part | Where it runs | What it does |
+|---|---|---|
+| **claude-cloud-mem** (this repo) | One server | Stores memories in PostgreSQL, with an HTTP API and a web dashboard |
+| **[homelab-mem](https://github.com/binjuhor/homelab-mem)** | Every machine you code on | Skill that sends Claude Code and OpenCode sessions to the server, and searches them |
+
+```text
+Laptop   ── homelab-mem ──┐
+Desktop  ── homelab-mem ──┼── HTTP + token ──> API and dashboard (:8765) ──> PostgreSQL
+Server   ── homelab-mem ──┘
+```
+
+Each session is stored once: your requests plus the assistant's final answer, not the full conversation. Syncing again
+updates that memory. You can also save notes and handoffs by hand. Memories are grouped by project folder name, so use
+the same folder name on every machine.
+
+## Set up the server
+
+You need Docker with Docker Compose, and Git. Both repositories are private, so your GitHub account needs access to them
+and an SSH key on each machine.
+
+1. **Get the code and create the settings file:**
+
+   ```bash
+   git clone git@github.com:binjuhor/claude-cloud-mem.git
+   cd claude-cloud-mem
+   cp .env.example .env
+   chmod 600 .env
+   ```
+
+2. **Fill in both values in `.env`.** Run `openssl rand -hex 32` once for each:
+
+   | Variable | Used for |
+   |---|---|
+   | `POSTGRES_PASSWORD` | Database password. Use the hex format, because it becomes part of a connection URL. |
+   | `API_TOKEN` | Signs in to the dashboard and authorizes every client. |
+
+3. **Start it and check that it answers:**
+
+   ```bash
+   docker compose up -d
+   curl http://localhost:8765/health
+   ```
+
+   Expect `{"status":"ok"}`. The first start takes longer because the API container installs its Python packages. If
+   there is no answer yet, follow along with `docker compose logs -f api`. Tables are created automatically.
+
+4. **Open the dashboard** at `http://YOUR_SERVER:8765` and sign in with `API_TOKEN`.
+
+> **Security:** port 8765 listens on every network interface over plain HTTP, so the token and your memories are not
+> encrypted in transit. Keep it on a trusted network or VPN, or put an HTTPS reverse proxy in front of it. Do not
+> expose the port directly to the internet.
+
+## Set up each machine
+
+The server receives nothing until a machine has the homelab-mem skill. You need Git and Python 3.9 or newer.
+
+1. **Install the skill:**
+
+   ```bash
+   mkdir -p ~/.claude/skills
+   git clone git@github.com:binjuhor/homelab-mem.git ~/.claude/skills/homelab-mem
+   ```
+
+2. **Add the server to `~/.zshrc`** (or `~/.bashrc`). The token is the server's `API_TOKEN`:
+
+   ```bash
+   export CLAUDE_MEM_SERVER="http://YOUR_SERVER:8765"
+   export CLAUDE_MEM_TOKEN="your_api_token"
+   ```
+
+3. **Load the settings, turn on automatic sync, and send existing sessions:**
+
+   ```bash
+   source ~/.zshrc
+   python3 ~/.claude/skills/homelab-mem/client.py setup
+   python3 ~/.claude/skills/homelab-mem/client.py check
+   python3 ~/.claude/skills/homelab-mem/client.py sync
+   ```
+
+   `setup` adds a `SessionEnd` hook to `~/.claude/settings.json`. `check` only lists what is missing; `sync` sends it.
+
+4. **Restart Claude Code from that same terminal.** Terminals that were already open do not have the new variables.
+
+Sessions now sync when a Claude Code session ends. OpenCode v2 sessions are sent at the same time, but OpenCode does
+not start a sync by itself. The [homelab-mem README](https://github.com/binjuhor/homelab-mem#readme) covers OpenCode,
+IDE and desktop apps, and importing an old claude-mem database.
+
+## Everyday use
+
+Run these inside a project folder, or ask the assistant to do it for you:
+
+```bash
+python3 ~/.claude/skills/homelab-mem/client.py recent
+python3 ~/.claude/skills/homelab-mem/client.py search "nginx"
+python3 ~/.claude/skills/homelab-mem/client.py save handoff "Login works; next step is adding tests"
+```
+
+In the dashboard you can search and filter memories, move them to the trash, restore them, or delete them permanently.
+A permanently deleted session is not added back by a later sync.
+
+## Backups
+
+All data is in `data/postgres`. Create a dump with:
+
+```bash
+./scripts/backup-database.sh
+```
+
+Dumps go to `~/backups/claude-cloud-mem` and are deleted after 14 days. Pass another folder as the first argument, or
+set `KEEP_DAYS` to change that. To back up every night at 03:00, add this with `crontab -e`:
+
+```cron
+0 3 * * * /path/to/claude-cloud-mem/scripts/backup-database.sh >> $HOME/claude-cloud-mem-backup.log 2>&1
+```
+
+Restoring **replaces the current memories** with those in the dump. Run it from the project folder:
+
+```bash
+docker compose exec -T db pg_restore -U claude -d claudemem --clean --if-exists < FILE.dump
+```
+
+## Updating
+
+```bash
+./scripts/backup-database.sh
+git pull
+docker compose up -d
+docker compose restart api
+```
+
+Update the skill on each machine with `git -C ~/.claude/skills/homelab-mem pull`.
+
+## API
+
+Every `/memories` endpoint needs an `Authorization: Bearer API_TOKEN` header. Interactive documentation is at `/docs`.
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /health` | Check that the API is running (no token) |
+| `POST /memories` | Save one memory |
+| `POST /memories/batch` | Save up to 500 memories, with an optional dry run |
+| `GET /memories/recent` | Latest memories of a project |
+| `GET /memories/search` | Search the text of a project's memories |
+| `GET /memories` | List with filters, sorting and paging |
+| `GET /memories/facets` | Counts by project, machine and kind |
+| `POST /memories/bulk` | Trash, restore or permanently delete |
+
+## Project layout
+
+```text
+app/main.py                  API and database tables
+app/static/                  Dashboard (plain HTML, CSS and JavaScript, no build step)
+compose.yml                  API and PostgreSQL containers
+scripts/backup-database.sh   Database backup
+data/                        Database files (not in Git)
+```
+
+Changes in `app/static/` show up after a browser refresh. After changing `app/main.py`, run
+`docker compose restart api`.
+
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| `set it in .env` when starting | `.env` is missing or one of its two values is empty. |
+| API logs show `password authentication failed` | `POSTGRES_PASSWORD` only applies when the database is first created. Put the original value back in `.env`, or change the password inside PostgreSQL too. |
+| API logs show `connection refused` on first start | The database was still starting. The API restarts by itself; wait a few seconds. |
+| `Not configured: set CLAUDE_MEM_SERVER and CLAUDE_MEM_TOKEN` | Exit Claude Code, run `source ~/.zshrc`, and start it again from that terminal. |
+| `Server answered 401` | `CLAUDE_MEM_TOKEN` does not match the server's `API_TOKEN`. |
+| Sessions are missing | Read `~/.claude/homelab-mem.log`, then run `client.py check`. |

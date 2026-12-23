@@ -167,11 +167,36 @@ function renderToolbar() {
   $("remove").disabled = state.busy || !count;
 }
 
+/** Pages to link to: first, last and those around the current one. A null marks skipped pages. */
+function visiblePages(page, pages) {
+  if (pages <= 7) return Array.from({ length: pages }, (_, index) => index + 1);
+  // Near either end the window widens, so the row keeps the same number of slots.
+  const start = page <= 4 ? 2 : Math.min(page - 1, pages - 4);
+  const end = page >= pages - 3 ? pages - 1 : Math.max(page + 1, 5);
+  const middle = Array.from({ length: end - start + 1 }, (_, index) => start + index);
+  return [1, ...(start > 2 ? [null] : []), ...middle, ...(end < pages - 1 ? [null] : []), pages];
+}
+
+function renderPages(page, pages) {
+  const hadFocus = $("pages").contains(document.activeElement);
+  $("pages").replaceChildren(...visiblePages(page, pages).map((target) => {
+    if (target === null) return element("li", { textContent: "…", ariaHidden: "true" });
+    const button = element("button", {
+      type: "button", textContent: number.format(target), ariaLabel: `Page ${number.format(target)}`,
+    });
+    if (target === page) button.setAttribute("aria-current", "page");
+    button.addEventListener("click", () => goToPage(target));
+    return element("li", {}, button);
+  }));
+  // The clicked button was just replaced, so keyboard users continue from the current page.
+  if (hadFocus) $("pages").querySelector("[aria-current]").focus({ preventScroll: true });
+}
+
 function renderList() {
   $("list").replaceChildren(...state.items.map(renderMemory));
   const pages = Math.max(1, Math.ceil(state.total / PAGE_SIZE));
   const page = state.offset / PAGE_SIZE + 1;
-  $("page").textContent = `Page ${number.format(page)} of ${number.format(pages)}`;
+  renderPages(page, pages);
   $("prev").disabled = page <= 1;
   $("next").disabled = page >= pages;
   renderToolbar();
@@ -332,12 +357,12 @@ $("restore").addEventListener("click", () => runBulk("restore"));
 $("confirm-ok").addEventListener("click", () => $("confirm").close("ok"));
 $("confirm-cancel").addEventListener("click", () => $("confirm").close());
 
-function goToPage(offset) {
-  state.offset = offset;
+function goToPage(page) {
+  state.offset = Math.max(0, page - 1) * PAGE_SIZE;
   loadMemories().then(() => window.scrollTo(0, 0));
 }
-$("prev").addEventListener("click", () => goToPage(state.offset - PAGE_SIZE));
-$("next").addEventListener("click", () => goToPage(state.offset + PAGE_SIZE));
+$("prev").addEventListener("click", () => goToPage(state.offset / PAGE_SIZE));
+$("next").addEventListener("click", () => goToPage(state.offset / PAGE_SIZE + 2));
 
 $("view-active").addEventListener("click", () => setView(false));
 $("view-trash").addEventListener("click", () => setView(true));

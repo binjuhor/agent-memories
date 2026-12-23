@@ -84,7 +84,11 @@ summary { cursor: pointer; font-weight: 600; overflow-wrap: anywhere; }
 .meta { color: var(--muted); font-size: .85rem; overflow-wrap: anywhere; }
 .content { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 80ch; margin: 8px 0 0; }
 
-footer { display: flex; align-items: center; justify-content: center; gap: 14px; padding-top: 18px; }
+footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 14px; padding-top: 18px; }
+#pages { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px; }
+#pages li { min-width: 36px; text-align: center; color: var(--muted); }
+#pages button { width: 100%; color: var(--text); font-variant-numeric: tabular-nums; }
+#pages button[aria-current] { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 
 dialog {
   width: min(440px, calc(100vw - 32px)); padding: 20px; color: var(--text);
@@ -99,4 +103,5 @@ dialog h2 { font-size: 1.1rem; margin: 0 0 8px; }
   aside { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--line); }
   #projects { max-height: 190px; }
   .layout main { padding-inline: 12px; }
+  #pages { order: -1; flex-basis: 100%; }
 }

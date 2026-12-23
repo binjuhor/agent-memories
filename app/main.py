@@ -1,6 +1,6 @@
 import hmac
 import os
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Literal, Optional
 import psycopg2
@@ -35,13 +35,26 @@ def init_db():
         """)
         # Rows with deleted_at set are in the trash: hidden from clients, still restorable.
         cur.execute("ALTER TABLE memories ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;")
+        # One memory per Claude session, so syncing again updates it instead of adding another.
+        cur.execute("ALTER TABLE memories ADD COLUMN IF NOT EXISTS session_id TEXT;")
+        cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS memories_session_id_key ON memories (session_id);")
+        cur.execute("CREATE INDEX IF NOT EXISTS memories_project_created_idx ON memories (project, created_at);")
+        # Remembers permanently deleted sessions so the next sync does not bring them back.
+        cur.execute("CREATE TABLE IF NOT EXISTS purged_sessions (session_id TEXT PRIMARY KEY);")
 
 class MemoryIn(BaseModel):
     project: str
     machine: str = "unknown"
     kind: str = "note"
     content: str
-    created_at: Optional[str] = None
+    created_at: Optional[datetime] = None
+    session_id: Optional[str] = None
+
+class MemoryBatch(BaseModel):
+    items: list[MemoryIn] = Field(min_length=1, max_length=500)
+    dry_run: bool = False
+    # Leaves sessions that are already stored untouched, for sources less complete than a transcript.
+    only_missing: bool = False
 
 def check_auth(authorization: str):
     if not hmac.compare_digest(authorization.encode(), f"Bearer {API_TOKEN}".encode()):
@@ -109,21 +122,51 @@ def index():
 def health():
     return {"status": "ok"}
 
+def store_memory(cur, item: MemoryIn, only_missing: bool = False):
+    """Save one memory and return (status, id). Trashed rows count as stored and stay trashed."""
+    if item.session_id:
+        cur.execute("SELECT 1 FROM purged_sessions WHERE session_id = %s", (item.session_id,))
+        if cur.fetchone():
+            return "purged", None
+        cur.execute("SELECT id, content FROM memories WHERE session_id = %s", (item.session_id,))
+        existing = cur.fetchone()
+        if existing and (only_missing or existing["content"] == item.content):
+            return "unchanged", existing["id"]
+    elif item.created_at:
+        # Imports carry the original timestamp, so the same moment and title means the same memory.
+        cur.execute(
+            "SELECT id FROM memories WHERE project = %s AND created_at = %s AND kind = %s "
+            "AND split_part(content, ' | ', 1) = split_part(%s, ' | ', 1) LIMIT 1",
+            (item.project, item.created_at, item.kind, item.content),
+        )
+        existing = cur.fetchone()
+        if existing:
+            return "unchanged", existing["id"]
+    cur.execute(
+        "INSERT INTO memories (project, machine, kind, content, created_at, session_id) "
+        "VALUES (%s, %s, %s, %s, COALESCE(%s, NOW()), %s) "
+        "ON CONFLICT (session_id) DO UPDATE SET project = EXCLUDED.project, machine = EXCLUDED.machine, "
+        "kind = EXCLUDED.kind, content = EXCLUDED.content, created_at = EXCLUDED.created_at "
+        "RETURNING id, (xmax = 0) AS inserted",
+        (item.project, item.machine, item.kind, item.content, item.created_at, item.session_id),
+    )
+    row = cur.fetchone()
+    return ("saved" if row["inserted"] else "updated"), row["id"]
+
 @app.post("/memories")
 def add_memory(item: MemoryIn, authorization: str = Header(default="")):
     check_auth(authorization)
     with get_conn() as conn, conn.cursor() as cur:
-        if item.created_at:
-            cur.execute(
-                "INSERT INTO memories (project, machine, kind, content, created_at) VALUES (%s, %s, %s, %s, %s) RETURNING id",
-                (item.project, item.machine, item.kind, item.content, item.created_at)
-            )
-        else:
-            cur.execute(
-                "INSERT INTO memories (project, machine, kind, content) VALUES (%s, %s, %s, %s) RETURNING id",
-                (item.project, item.machine, item.kind, item.content)
-            )
-        return {"status": "saved", "id": cur.fetchone()["id"]}
+        status, memory_id = store_memory(cur, item)
+        return {"status": status, "id": memory_id}
+
+@app.post("/memories/batch", dependencies=[Depends(require_auth)])
+def add_batch(batch: MemoryBatch):
+    with get_conn() as conn, conn.cursor() as cur:
+        statuses = [store_memory(cur, item, batch.only_missing)[0] for item in batch.items]
+        if batch.dry_run:
+            conn.rollback()
+        return {"statuses": statuses}
 
 @app.get("/memories/recent")
 def get_recent(project: str, limit: int = 10, authorization: str = Header(default="")):
@@ -203,6 +246,11 @@ def bulk_action(req: BulkAction):
         params.append(req.ids)
 
     with get_conn() as conn, conn.cursor() as cur:
+        if req.action == "purge":
+            cur.execute(
+                "INSERT INTO purged_sessions (session_id) SELECT session_id FROM memories "
+                f"WHERE {where} AND session_id IS NOT NULL ON CONFLICT DO NOTHING", params,
+            )
         cur.execute(f"{BULK_SQL[req.action]} WHERE {where}", params)
         affected = cur.rowcount
         # Raising here rolls back, so nothing changes if the matches differ from what was confirmed.

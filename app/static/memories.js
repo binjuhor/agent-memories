@@ -1,0 +1,353 @@
+const PAGE_SIZE = 50;
+const TOKEN_KEY = "claude-mem-token";
+const FILTER_IDS = ["q", "kind", "machine", "before"];
+
+const $ = (id) => document.getElementById(id);
+const number = new Intl.NumberFormat();
+const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+const state = {
+  trashed: false,
+  project: "",
+  offset: 0,
+  total: 0,
+  items: [],
+  projects: [],
+  selected: new Set(),
+  allMatching: false,
+  busy: false,
+};
+let latestLoad = 0;
+
+class ApiError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function api(path, body) {
+  const response = await fetch(path, {
+    method: body ? "POST" : "GET",
+    headers: {
+      Authorization: `Bearer ${sessionStorage.getItem(TOKEN_KEY)}`,
+      ...(body && { "Content-Type": "application/json" }),
+    },
+    body: body && JSON.stringify(body),
+  });
+  if (!response.ok) {
+    const { detail } = await response.json().catch(() => ({}));
+    throw new ApiError(response.status, typeof detail === "string" ? detail : `Request failed (${response.status})`);
+  }
+  return response.json();
+}
+
+function currentFilter() {
+  const filter = { trashed: state.trashed };
+  if (state.project) filter.project = state.project;
+  for (const id of FILTER_IDS) {
+    const value = $(id).value;
+    if (value) filter[id] = value;
+  }
+  return filter;
+}
+
+function plural(count) {
+  return `${number.format(count)} ${count === 1 ? "memory" : "memories"}`;
+}
+
+function element(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+
+function showStatus(message, isError = false) {
+  $("status").textContent = message;
+  $("status").classList.toggle("error", isError);
+}
+
+function showLogin(message = "") {
+  latestLoad++;
+  sessionStorage.removeItem(TOKEN_KEY);
+  if ($("confirm").open) $("confirm").close();
+  $("list").replaceChildren();
+  $("app").hidden = true;
+  $("login").hidden = false;
+  $("login-error").textContent = message;
+  $("token").focus();
+}
+
+function handleError(error) {
+  if (error.status === 401) showLogin("That token was not accepted.");
+  else showStatus(error.message, true);
+}
+
+function renderSelect(id, label, facets) {
+  const select = $(id);
+  const previous = select.value;
+  const options = facets.map(({ value, count }) => new Option(`${value} (${number.format(count)})`, value));
+  // Keep an active filter visible even when its last matching row is gone.
+  if (previous && !facets.some(({ value }) => value === previous)) options.push(new Option(`${previous} (0)`, previous));
+  select.replaceChildren(new Option(label, ""), ...options);
+  select.value = previous;
+}
+
+function renderProjects() {
+  const term = $("project-search").value.trim().toLowerCase();
+  const total = state.projects.reduce((sum, { count }) => sum + count, 0);
+  const rows = [
+    { value: "", label: "All projects", count: total },
+    ...state.projects.filter(({ value }) => value.toLowerCase().includes(term)),
+  ];
+  $("projects").replaceChildren(...rows.map(({ value, label = value, count }) => {
+    const button = element("button", { type: "button", title: label },
+      element("b", { textContent: label }),
+      element("span", { textContent: number.format(count) }));
+    button.setAttribute("aria-pressed", String(value === state.project));
+    button.addEventListener("click", () => {
+      state.project = value;
+      renderProjects();
+      reload();
+    });
+    return element("li", {}, button);
+  }));
+}
+
+function renderMemory(memory) {
+  const [firstLine] = memory.content.split(/ \| |\n/, 1);
+  const title = firstLine.length > 160 ? `${firstLine.slice(0, 160)}…` : firstLine;
+  const checkbox = element("input", {
+    type: "checkbox",
+    checked: state.allMatching || state.selected.has(memory.id),
+    ariaLabel: `Select ${title}`,
+  });
+  const row = element("li", { className: checkbox.checked ? "selected" : "" },
+    checkbox,
+    element("div", {},
+      element("details", {},
+        element("summary", { textContent: title || "(empty)" }),
+        element("p", { className: "content", textContent: memory.content })),
+      element("div", {
+        className: "meta",
+        textContent: [
+          memory.project,
+          memory.kind,
+          memory.machine,
+          memory.created_at && dateTime.format(new Date(memory.created_at)),
+          `${number.format(memory.content.length)} characters`,
+        ].filter(Boolean).join(" · "),
+      })));
+  checkbox.addEventListener("change", () => {
+    if (state.allMatching) {
+      // Unticking one row narrows the selection back to the rest of this page.
+      state.allMatching = false;
+      state.selected = new Set(state.items.map(({ id }) => id));
+    }
+    if (checkbox.checked) state.selected.add(memory.id);
+    else state.selected.delete(memory.id);
+    row.classList.toggle("selected", checkbox.checked);
+    renderToolbar();
+  });
+  return row;
+}
+
+function renderToolbar() {
+  const count = state.allMatching ? state.total : state.selected.size;
+  const pageSelected = state.items.length > 0 && (state.allMatching || state.selected.size === state.items.length);
+  $("select-page").checked = pageSelected;
+  $("select-page").indeterminate = count > 0 && !pageSelected;
+  $("select-page").disabled = state.busy || state.items.length === 0;
+  $("selection").textContent = count ? `${plural(count)} selected` : `${plural(state.total)} found`;
+  $("select-matching").hidden = !pageSelected || state.allMatching || state.total <= state.items.length;
+  $("select-matching").textContent = `Select all ${number.format(state.total)} matching`;
+  $("restore").hidden = !state.trashed;
+  $("restore").disabled = state.busy || !count;
+  $("remove").textContent = state.trashed ? "Delete permanently" : "Move to trash";
+  $("remove").disabled = state.busy || !count;
+}
+
+function renderList() {
+  $("list").replaceChildren(...state.items.map(renderMemory));
+  const pages = Math.max(1, Math.ceil(state.total / PAGE_SIZE));
+  const page = state.offset / PAGE_SIZE + 1;
+  $("page").textContent = `Page ${number.format(page)} of ${number.format(pages)}`;
+  $("prev").disabled = page <= 1;
+  $("next").disabled = page >= pages;
+  renderToolbar();
+}
+
+function setSelection({ allMatching = false, ids = [] } = {}) {
+  state.allMatching = allMatching;
+  state.selected = new Set(ids);
+}
+
+async function loadMemories() {
+  const load = ++latestLoad;
+  // Selection never outlives the rows it was made on. Actions stay off until the new rows arrive.
+  setSelection();
+  state.busy = true;
+  renderToolbar();
+  const params = new URLSearchParams({
+    ...currentFilter(), sort: $("sort").value, limit: PAGE_SIZE, offset: state.offset,
+  });
+  try {
+    const { total, items } = await api(`/memories?${params}`);
+    if (load !== latestLoad) return;
+    if (!items.length && total) {
+      state.offset = Math.floor((total - 1) / PAGE_SIZE) * PAGE_SIZE;
+      return loadMemories();
+    }
+    Object.assign(state, { total, items, busy: false });
+    renderList();
+    showStatus(total ? "" : state.trashed ? "Nothing in the trash matches." : "No memories match these filters.");
+  } catch (error) {
+    if (load !== latestLoad) return;
+    Object.assign(state, { total: 0, items: [], busy: false });
+    renderList();
+    handleError(error);
+  }
+}
+
+async function loadFacets() {
+  const trashed = state.trashed;
+  const facets = await api(`/memories/facets?trashed=${trashed}`);
+  if (trashed !== state.trashed) return;
+  state.projects = facets.project;
+  renderProjects();
+  renderSelect("kind", "All kinds", facets.kind);
+  renderSelect("machine", "All machines", facets.machine);
+  $("count-active").textContent = number.format(facets.totals.active);
+  $("count-trash").textContent = number.format(facets.totals.trashed);
+}
+
+function reload() {
+  state.offset = 0;
+  return loadMemories();
+}
+
+function setView(trashed) {
+  state.trashed = trashed;
+  $("view-active").setAttribute("aria-current", String(!trashed));
+  $("view-trash").setAttribute("aria-current", String(trashed));
+  loadFacets().catch(handleError);
+  return reload();
+}
+
+function confirmAction(title, body, okLabel) {
+  const dialog = $("confirm");
+  $("confirm-title").textContent = title;
+  $("confirm-body").textContent = body;
+  $("confirm-ok").textContent = okLabel;
+  dialog.returnValue = "";
+  dialog.showModal();
+  return new Promise((resolve) => {
+    dialog.addEventListener("close", () => resolve(dialog.returnValue === "ok"), { once: true });
+  });
+}
+
+function describeFilter(filter) {
+  const parts = [
+    filter.project && `project "${filter.project}"`,
+    filter.kind && `kind "${filter.kind}"`,
+    filter.machine && `machine "${filter.machine}"`,
+    filter.before && `created before ${filter.before}`,
+    filter.q && `containing "${filter.q}"`,
+  ].filter(Boolean);
+  return parts.length ? parts.join(", ") : "every project, with no filters";
+}
+
+async function runBulk(action) {
+  // Capture the target before the dialog opens, so what is confirmed is exactly what is sent.
+  const filter = currentFilter();
+  const count = state.allMatching ? state.total : state.selected.size;
+  const target = state.allMatching ? { filter, expected_count: count } : { ids: [...state.selected] };
+  const scope = state.allMatching ? `Applies to: ${describeFilter(filter)}. ` : "";
+
+  if (action === "purge" && !await confirmAction(
+    `Permanently delete ${plural(count)}?`, `${scope}This cannot be undone.`, "Delete permanently")) return;
+  if (action === "trash" && state.allMatching && !await confirmAction(
+    `Move ${plural(count)} to trash?`, `${scope}You can restore them from Trash.`, "Move to trash")) return;
+
+  state.busy = true;
+  renderToolbar();
+  try {
+    const { affected } = await api("/memories/bulk", { action, ...target });
+    await Promise.all([loadMemories(), loadFacets()]);
+    const outcome = { trash: "moved to trash", restore: "restored", purge: "permanently deleted" }[action];
+    showStatus(`${plural(affected)} ${outcome}.`);
+  } catch (error) {
+    if (error.status === 409) await Promise.all([loadMemories(), loadFacets()]).catch(() => {});
+    state.busy = false;
+    renderToolbar();
+    handleError(error);
+  }
+}
+
+async function start() {
+  try {
+    await loadFacets();
+  } catch (error) {
+    showLogin(error.status === 401 ? "That token was not accepted." : error.message);
+    return;
+  }
+  $("login").hidden = true;
+  $("app").hidden = false;
+  await setView(false);
+}
+
+function onFilterChange() {
+  reload();
+}
+
+let searchTimer;
+$("q").addEventListener("input", () => {
+  // Block actions right away: the rows on screen no longer match the filter.
+  latestLoad++;
+  state.busy = true;
+  renderToolbar();
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(onFilterChange, 300);
+});
+for (const id of ["kind", "machine", "before", "sort"]) $(id).addEventListener("change", onFilterChange);
+$("filters").addEventListener("submit", (event) => event.preventDefault());
+$("clear").addEventListener("click", () => {
+  for (const id of FILTER_IDS) $(id).value = "";
+  state.project = "";
+  renderProjects();
+  reload();
+});
+$("project-search").addEventListener("input", renderProjects);
+
+$("select-page").addEventListener("change", (event) => {
+  setSelection({ ids: event.target.checked ? state.items.map(({ id }) => id) : [] });
+  renderList();
+});
+$("select-matching").addEventListener("click", () => {
+  setSelection({ allMatching: true });
+  renderList();
+});
+$("remove").addEventListener("click", () => runBulk(state.trashed ? "purge" : "trash"));
+$("restore").addEventListener("click", () => runBulk("restore"));
+$("confirm-ok").addEventListener("click", () => $("confirm").close("ok"));
+$("confirm-cancel").addEventListener("click", () => $("confirm").close());
+
+function goToPage(offset) {
+  state.offset = offset;
+  loadMemories().then(() => window.scrollTo(0, 0));
+}
+$("prev").addEventListener("click", () => goToPage(state.offset - PAGE_SIZE));
+$("next").addEventListener("click", () => goToPage(state.offset + PAGE_SIZE));
+
+$("view-active").addEventListener("click", () => setView(false));
+$("view-trash").addEventListener("click", () => setView(true));
+$("logout").addEventListener("click", () => showLogin());
+$("login-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  sessionStorage.setItem(TOKEN_KEY, $("token").value);
+  $("token").value = "";
+  start();
+});
+
+if (sessionStorage.getItem(TOKEN_KEY)) start();
+else showLogin();

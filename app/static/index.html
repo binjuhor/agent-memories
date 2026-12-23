@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Claude memories</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/memories.css">
+</head>
+<body>
+  <main id="login" class="login" hidden>
+    <form id="login-form">
+      <h1>Claude memories</h1>
+      <label for="token">API token</label>
+      <input id="token" type="password" autocomplete="current-password" required>
+      <p id="login-error" class="error" role="alert"></p>
+      <button class="primary">Open</button>
+      <p class="hint">Kept in this browser tab only.</p>
+    </form>
+  </main>
+
+  <div id="app" hidden>
+    <header>
+      <h1>Claude memories</h1>
+      <nav aria-label="View">
+        <button id="view-active" type="button">Memories <span id="count-active"></span></button>
+        <button id="view-trash" type="button">Trash <span id="count-trash"></span></button>
+      </nav>
+      <button id="logout" type="button" class="quiet">Sign out</button>
+    </header>
+
+    <div class="layout">
+      <aside>
+        <label for="project-search">Projects</label>
+        <input id="project-search" type="search" placeholder="Find a project">
+        <ul id="projects"></ul>
+      </aside>
+
+      <main>
+        <form id="filters">
+          <label class="grow">Search text <input id="q" type="search"></label>
+          <label>Kind <select id="kind"></select></label>
+          <label>Machine <select id="machine"></select></label>
+          <label>Created before <input id="before" type="date"></label>
+          <label>Sort
+            <select id="sort">
+              <option value="newest">Newest</option>
+              <option value="oldest">Oldest</option>
+              <option value="largest">Largest</option>
+            </select>
+          </label>
+          <button id="clear" type="button" class="quiet">Clear filters</button>
+        </form>
+
+        <div class="toolbar">
+          <label><input id="select-page" type="checkbox"> <span id="selection"></span></label>
+          <button id="select-matching" type="button" class="link" hidden></button>
+          <span class="spacer"></span>
+          <button id="restore" type="button">Restore</button>
+          <button id="remove" type="button" class="danger"></button>
+        </div>
+
+        <p id="status" role="status"></p>
+        <ul id="list"></ul>
+
+        <footer>
+          <button id="prev" type="button">Previous</button>
+          <span id="page"></span>
+          <button id="next" type="button">Next</button>
+        </footer>
+      </main>
+    </div>
+  </div>
+
+  <dialog id="confirm" aria-labelledby="confirm-title">
+    <h2 id="confirm-title"></h2>
+    <p id="confirm-body"></p>
+    <div class="actions">
+      <button id="confirm-cancel" type="button">Cancel</button>
+      <button id="confirm-ok" type="button" class="danger"></button>
+    </div>
+  </dialog>
+
+  <script src="/static/memories.js" type="module"></script>
+</body>
+</html>

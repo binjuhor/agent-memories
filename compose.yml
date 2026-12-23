@@ -4,10 +4,10 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: claude
-      POSTGRES_PASSWORD: change_this_db_password
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env}
       POSTGRES_DB: claudemem
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - ./data/postgres:/var/lib/postgresql/data
 
   api:
     image: python:3.11-slim
@@ -18,12 +18,9 @@ services:
     ports:
       - "0.0.0.0:8765:8765"
     environment:
-      DATABASE_URL: postgresql://claude:change_this_db_password@db:5432/claudemem
-      API_TOKEN: 4dd75d4e9a835b5a871644d74cf121886a823a80bc5d2b5b1cf9c341ab2e1620
+      DATABASE_URL: postgresql://claude:${POSTGRES_PASSWORD:?set it in .env}@db:5432/claudemem
+      API_TOKEN: ${API_TOKEN:?set it in .env}
     command: >
       sh -c "pip install -q fastapi uvicorn psycopg2-binary && uvicorn main:app --host 0.0.0.0 --port 8765"
     depends_on:
       - db
-
-volumes:
-  pgdata:

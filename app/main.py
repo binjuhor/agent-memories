@@ -1,11 +1,19 @@
+import hmac
 import os
-from typing import Optional
+from datetime import date
+from pathlib import Path
+from typing import Literal, Optional
 import psycopg2
 from psycopg2.extras import RealDictCursor
-from fastapi import FastAPI, Header, HTTPException
-from pydantic import BaseModel
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+STATIC_DIR = Path(__file__).parent / "static"
 
 app = FastAPI()
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 DB_URL = os.environ["DATABASE_URL"]
 API_TOKEN = os.environ["API_TOKEN"]
 
@@ -25,6 +33,8 @@ def init_db():
                 created_at TIMESTAMPTZ DEFAULT NOW()
             );
         """)
+        # Rows with deleted_at set are in the trash: hidden from clients, still restorable.
+        cur.execute("ALTER TABLE memories ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;")
 
 class MemoryIn(BaseModel):
     project: str
@@ -34,8 +44,66 @@ class MemoryIn(BaseModel):
     created_at: Optional[str] = None
 
 def check_auth(authorization: str):
-    if authorization != f"Bearer {API_TOKEN}":
+    if not hmac.compare_digest(authorization.encode(), f"Bearer {API_TOKEN}".encode()):
         raise HTTPException(status_code=401, detail="Unauthorized")
+
+def require_auth(authorization: str = Header(default="")):
+    check_auth(authorization)
+
+class MemoryFilter(BaseModel):
+    project: Optional[str] = None
+    machine: Optional[str] = None
+    kind: Optional[str] = None
+    q: Optional[str] = None
+    before: Optional[date] = None
+    trashed: bool = False
+
+class BulkAction(BaseModel):
+    """Targets either explicit ids or every row matching a filter."""
+    action: Literal["trash", "restore", "purge"]
+    ids: Optional[list[int]] = Field(default=None, min_length=1, max_length=1000)
+    filter: Optional[MemoryFilter] = None
+    expected_count: Optional[int] = None
+
+BULK_SQL = {
+    "trash": "UPDATE memories SET deleted_at = NOW()",
+    "restore": "UPDATE memories SET deleted_at = NULL",
+    "purge": "DELETE FROM memories",
+}
+
+SORT_SQL = {
+    "newest": "created_at DESC, id DESC",
+    "oldest": "created_at ASC, id ASC",
+    "largest": "length(content) DESC, id DESC",
+}
+
+def build_where(f: MemoryFilter):
+    clauses = ["deleted_at IS NOT NULL" if f.trashed else "deleted_at IS NULL"]
+    params = []
+    for column in ("project", "machine", "kind"):
+        value = getattr(f, column)
+        if value:
+            clauses.append(f"{column} = %s")
+            params.append(value)
+    if f.q:
+        # Match wildcards literally so a bulk delete never hits more than the text searched for.
+        escaped = f.q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        clauses.append("content ILIKE %s")
+        params.append(f"%{escaped}%")
+    if f.before:
+        clauses.append("created_at < %s")
+        params.append(f.before)
+    return " AND ".join(clauses), params
+
+@app.get("/", include_in_schema=False)
+def index():
+    return FileResponse(STATIC_DIR / "index.html", headers={
+        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; "
+                                   "connect-src 'self'; img-src data:; base-uri 'none'; "
+                                   "form-action 'none'; frame-ancestors 'none'",
+        "Referrer-Policy": "no-referrer",
+        "Cache-Control": "no-cache",
+    })
 
 @app.get("/health")
 def health():
@@ -62,7 +130,7 @@ def get_recent(project: str, limit: int = 10, authorization: str = Header(defaul
     check_auth(authorization)
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
-            "SELECT machine, kind, content, created_at FROM memories WHERE project = %s ORDER BY created_at DESC LIMIT %s",
+            "SELECT machine, kind, content, created_at FROM memories WHERE project = %s AND deleted_at IS NULL ORDER BY created_at DESC LIMIT %s",
             (project, limit)
         )
         return cur.fetchall()
@@ -72,7 +140,75 @@ def search_memories(project: str, q: str, authorization: str = Header(default=""
     check_auth(authorization)
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
-            "SELECT machine, kind, content, created_at FROM memories WHERE project = %s AND content ILIKE %s ORDER BY created_at DESC LIMIT 15",
+            "SELECT machine, kind, content, created_at FROM memories WHERE project = %s AND deleted_at IS NULL AND content ILIKE %s ORDER BY created_at DESC LIMIT 15",
             (project, f"%{q}%")
         )
         return cur.fetchall()
+
+@app.get("/memories", dependencies=[Depends(require_auth)])
+def list_memories(
+    project: Optional[str] = None,
+    machine: Optional[str] = None,
+    kind: Optional[str] = None,
+    q: Optional[str] = None,
+    before: Optional[date] = None,
+    trashed: bool = False,
+    sort: Literal["newest", "oldest", "largest"] = "newest",
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+):
+    where, params = build_where(MemoryFilter(
+        project=project, machine=machine, kind=kind, q=q, before=before, trashed=trashed,
+    ))
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(f"SELECT COUNT(*) AS total FROM memories WHERE {where}", params)
+        total = cur.fetchone()["total"]
+        cur.execute(
+            "SELECT id, project, machine, kind, content, created_at FROM memories "
+            f"WHERE {where} ORDER BY {SORT_SQL[sort]} LIMIT %s OFFSET %s",
+            [*params, limit, offset],
+        )
+        return {"total": total, "items": cur.fetchall()}
+
+@app.get("/memories/facets", dependencies=[Depends(require_auth)])
+def get_facets(trashed: bool = False):
+    where, _ = build_where(MemoryFilter(trashed=trashed))
+    with get_conn() as conn, conn.cursor() as cur:
+        facets = {}
+        for column in ("project", "machine", "kind"):
+            cur.execute(
+                f"SELECT {column} AS value, COUNT(*) AS count FROM memories "
+                f"WHERE {where} AND {column} IS NOT NULL GROUP BY {column} ORDER BY count DESC, value"
+            )
+            facets[column] = cur.fetchall()
+        cur.execute(
+            "SELECT COUNT(*) FILTER (WHERE deleted_at IS NULL) AS active, "
+            "COUNT(*) FILTER (WHERE deleted_at IS NOT NULL) AS trashed FROM memories"
+        )
+        facets["totals"] = cur.fetchone()
+        return facets
+
+@app.post("/memories/bulk", dependencies=[Depends(require_auth)])
+def bulk_action(req: BulkAction):
+    if (req.ids is None) == (req.filter is None):
+        raise HTTPException(status_code=422, detail="Provide either ids or filter")
+    if req.filter is not None and req.expected_count is None:
+        raise HTTPException(status_code=422, detail="expected_count is required with filter")
+
+    # Only trashed rows can be restored or purged, whatever the caller's filter says.
+    target = (req.filter or MemoryFilter()).model_copy(update={"trashed": req.action != "trash"})
+    where, params = build_where(target)
+    if req.ids is not None:
+        where += " AND id = ANY(%s)"
+        params.append(req.ids)
+
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(f"{BULK_SQL[req.action]} WHERE {where}", params)
+        affected = cur.rowcount
+        # Raising here rolls back, so nothing changes if the matches differ from what was confirmed.
+        if req.expected_count is not None and affected != req.expected_count:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Expected {req.expected_count} memories but {affected} match now. Nothing was changed.",
+            )
+        return {"action": req.action, "affected": affected}

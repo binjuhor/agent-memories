@@ -130,6 +130,52 @@ Restoring **replaces the current memories** with those in the dump. Run it from 
 docker compose exec -T db pg_restore -U claude -d claudemem --clean --if-exists < FILE.dump
 ```
 
+## Moving to another server
+
+Move a database dump rather than the project folder. `git clone` does not bring `data/` or `.env`, and copying
+`data/postgres` while the database is running can corrupt the copy. A dump also works when the new server has a
+different CPU type, such as ARM.
+
+1. **On the old server, stop the API and create a dump.** Stopping the API prevents new memories from being missed:
+
+   ```bash
+   docker compose stop api
+   ./scripts/backup-database.sh
+   docker compose exec -T db psql -U claude -d claudemem -c "select count(*) from memories"
+   ```
+
+2. **Copy the dump and `.env` to the new server.** Use the dump path printed by the script:
+
+   ```bash
+   scp ~/backups/claude-cloud-mem/FILE.dump .env USER@NEW_SERVER:
+   ```
+
+3. **On the new server, restore the dump before starting the API:**
+
+   ```bash
+   git clone git@github.com:binjuhor/claude-cloud-mem.git
+   cd claude-cloud-mem
+   mv ~/.env .env
+   chmod 600 .env
+   docker compose up -d db
+   until docker compose exec -T db pg_isready -h localhost -U claude; do sleep 1; done
+   docker compose exec -T db pg_restore -U claude -d claudemem --clean --if-exists < ~/FILE.dump
+   docker compose exec -T db psql -U claude -d claudemem -c "select count(*) from memories"
+   docker compose up -d
+   curl http://localhost:8765/health
+   ```
+
+   The count should match the one from step 1.
+
+4. **Point every machine at the new server.** Change `CLAUDE_MEM_SERVER` in `~/.zshrc` (or `~/.bashrc`), then restart
+   Claude Code from a new terminal. The token stays the same because `.env` was copied.
+
+5. **Finish up.** Add the nightly backup to `crontab -e` on the new server and remove it from the old one. Run
+   `docker compose down` on the old server, and keep its files until you have checked the new one.
+
+If the new server is reachable from the internet, read the security note under
+[Set up the server](#set-up-the-server) before starting the API.
+
 ## Updating
 
 ```bash

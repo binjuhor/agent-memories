@@ -96,6 +96,7 @@ dialog {
 }
 dialog::backdrop { background: rgb(0 0 0 / .45); }
 dialog h2 { font-size: 1.1rem; margin: 0 0 8px; }
+#merge-target { width: 100%; margin-top: 4px; }
 .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 
 @media (max-width: 800px) {

@@ -105,6 +105,10 @@ python3 ~/.claude/skills/homelab-mem/client.py save handoff "Login works; next s
 In the dashboard you can search and filter memories, move them to the trash, restore them, or delete them permanently.
 A permanently deleted session is not added back by a later sync.
 
+To combine two projects, for example after renaming a folder, select the old one and choose **Merge into…**. Its
+memories, including trashed ones, move to the project you pick. This cannot be undone from the dashboard, so make a
+backup first. Rename the old folder on every machine too, or its sessions will keep syncing under the old name.
+
 ## Backups
 
 All data is in `data/postgres`. Create a dump with:
@@ -151,6 +155,7 @@ Every `/memories` endpoint needs an `Authorization: Bearer API_TOKEN` header. In
 | `GET /memories` | List with filters, sorting and paging |
 | `GET /memories/facets` | Counts by project, machine and kind |
 | `POST /memories/bulk` | Trash, restore or permanently delete |
+| `POST /memories/merge` | Move all memories of one project into another |
 
 ## Project layout
 

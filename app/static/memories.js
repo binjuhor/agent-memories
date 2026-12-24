@@ -70,7 +70,7 @@ function showStatus(message, isError = false) {
 function showLogin(message = "") {
   latestLoad++;
   sessionStorage.removeItem(TOKEN_KEY);
-  if ($("confirm").open) $("confirm").close();
+  for (const id of ["confirm", "merge-dialog"]) if ($(id).open) $(id).close();
   $("list").replaceChildren();
   $("app").hidden = true;
   $("login").hidden = false;
@@ -112,6 +112,13 @@ function renderProjects() {
     });
     return element("li", {}, button);
   }));
+  renderMergeButton();
+}
+
+function renderMergeButton() {
+  const isListed = state.projects.some(({ value }) => value === state.project);
+  $("merge").hidden = state.trashed || !isListed || state.projects.length < 2;
+  $("merge").disabled = state.busy;
 }
 
 function renderMemory(memory) {
@@ -165,6 +172,7 @@ function renderToolbar() {
   $("restore").disabled = state.busy || !count;
   $("remove").textContent = state.trashed ? "Delete permanently" : "Move to trash";
   $("remove").disabled = state.busy || !count;
+  renderMergeButton();
 }
 
 /** Pages to link to: first, last and those around the current one. A null marks skipped pages. */
@@ -309,6 +317,54 @@ async function runBulk(action) {
   }
 }
 
+/** Asks which project to merge into. Resolves to its name, or "" when cancelled. */
+function chooseMergeTarget({ value: source, count }) {
+  const dialog = $("merge-dialog");
+  const targets = state.projects
+    .filter(({ value }) => value !== source)
+    .sort((a, b) => a.value.localeCompare(b.value));
+  $("merge-title").textContent = `Merge "${source}" into another project?`;
+  $("merge-body").textContent = `Moves ${plural(count)}, plus any in the trash. This cannot be undone here. `
+    + `Sessions from a folder still named "${source}" will keep syncing under that name.`;
+  $("merge-target").replaceChildren(
+    new Option("Choose a project", ""),
+    ...targets.map(({ value, count: size }) => new Option(`${value} (${number.format(size)})`, value)),
+  );
+  $("merge-ok").disabled = true;
+  dialog.returnValue = "";
+  dialog.showModal();
+  return new Promise((resolve) => {
+    dialog.addEventListener("close", () => {
+      resolve(dialog.returnValue === "ok" ? $("merge-target").value : "");
+    }, { once: true });
+  });
+}
+
+async function runMerge() {
+  // Capture the source before the dialog opens, so what is confirmed is exactly what is sent.
+  const source = state.projects.find(({ value }) => value === state.project);
+  if (!source) return;
+  const target = await chooseMergeTarget(source);
+  if (!target) return;
+
+  state.busy = true;
+  renderToolbar();
+  try {
+    const result = await api("/memories/merge", { source: source.value, target, expected_count: source.count });
+    state.project = target;
+    await Promise.all([reload(), loadFacets()]);
+    const trashed = result.moved_trashed ? ` ${plural(result.moved_trashed)} in the trash moved too.` : "";
+    showStatus(`${plural(result.moved)} moved from "${source.value}" to "${target}".${trashed}`);
+  } catch (error) {
+    if (error.status === 404 || error.status === 409) {
+      await Promise.all([loadMemories(), loadFacets()]).catch(() => {});
+    }
+    state.busy = false;
+    renderToolbar();
+    handleError(error);
+  }
+}
+
 async function start() {
   try {
     await loadFacets();
@@ -335,6 +391,16 @@ $("q").addEventListener("input", () => {
   searchTimer = setTimeout(onFilterChange, 300);
 });
 for (const id of ["kind", "machine", "before", "sort"]) $(id).addEventListener("change", onFilterChange);
+// Browsers often open the calendar only from its small icon, so open it from anywhere in the field.
+$("before").addEventListener("click", () => $("before").showPicker?.());
+$("before-preset").addEventListener("change", (event) => {
+  const now = new Date();
+  // Date inputs read valueAsDate in UTC, so build the local calendar day there.
+  $("before").valueAsDate = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate() - event.target.value));
+  // The date field shows the result; resetting lets the same choice be picked again.
+  event.target.value = "";
+  onFilterChange();
+});
 $("filters").addEventListener("submit", (event) => event.preventDefault());
 $("clear").addEventListener("click", () => {
   for (const id of FILTER_IDS) $(id).value = "";
@@ -354,6 +420,10 @@ $("select-matching").addEventListener("click", () => {
 });
 $("remove").addEventListener("click", () => runBulk(state.trashed ? "purge" : "trash"));
 $("restore").addEventListener("click", () => runBulk("restore"));
+$("merge").addEventListener("click", runMerge);
+$("merge-target").addEventListener("change", () => { $("merge-ok").disabled = !$("merge-target").value; });
+$("merge-ok").addEventListener("click", () => $("merge-dialog").close("ok"));
+$("merge-cancel").addEventListener("click", () => $("merge-dialog").close());
 $("confirm-ok").addEventListener("click", () => $("confirm").close("ok"));
 $("confirm-cancel").addEventListener("click", () => $("confirm").close());
 

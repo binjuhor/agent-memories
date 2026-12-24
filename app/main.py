@@ -78,6 +78,12 @@ class BulkAction(BaseModel):
     filter: Optional[MemoryFilter] = None
     expected_count: Optional[int] = None
 
+class ProjectMerge(BaseModel):
+    source: str = Field(min_length=1)
+    target: str = Field(min_length=1)
+    # Memories outside the trash that the caller saw in the source project.
+    expected_count: int
+
 BULK_SQL = {
     "trash": "UPDATE memories SET deleted_at = NOW()",
     "restore": "UPDATE memories SET deleted_at = NULL",
@@ -230,6 +236,29 @@ def get_facets(trashed: bool = False):
         )
         facets["totals"] = cur.fetchone()
         return facets
+
+@app.post("/memories/merge", dependencies=[Depends(require_auth)])
+def merge_projects(req: ProjectMerge):
+    if req.source == req.target:
+        raise HTTPException(status_code=422, detail="Choose two different projects")
+    with get_conn() as conn, conn.cursor() as cur:
+        # A mistyped target would otherwise silently become a new project.
+        cur.execute("SELECT 1 FROM memories WHERE project = %s AND deleted_at IS NULL LIMIT 1", (req.target,))
+        if not cur.fetchone():
+            raise HTTPException(status_code=404, detail=f'Project "{req.target}" has no memories. Nothing was changed.')
+        # Trashed rows move too, so restoring one later does not bring the old project back.
+        cur.execute(
+            "UPDATE memories SET project = %s WHERE project = %s RETURNING deleted_at", (req.target, req.source),
+        )
+        rows = cur.fetchall()
+        active = sum(row["deleted_at"] is None for row in rows)
+        # Raising here rolls back, so nothing changes if the project differs from what was confirmed.
+        if active != req.expected_count:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Expected {req.expected_count} memories but {active} match now. Nothing was changed.",
+            )
+        return {"moved": active, "moved_trashed": len(rows) - active}
 
 @app.post("/memories/bulk", dependencies=[Depends(require_auth)])
 def bulk_action(req: BulkAction):

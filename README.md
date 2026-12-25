@@ -8,7 +8,7 @@ It has two parts:
 | Part | Where it runs | What it does |
 |---|---|---|
 | **claude-cloud-mem** (this repo) | One server | Stores memories in PostgreSQL, with an HTTP API and a web dashboard |
-| **[homelab-mem](https://github.com/binjuhor/homelab-mem)** | Every machine you code on | Skill that sends Claude Code and OpenCode sessions to the server, and searches them |
+| **[homelab-mem](https://github.com/binjuhor/homelab-mem)** | Every machine you code on | Skill that sends Claude Code, OpenCode and Codex sessions to the server, and searches them |
 
 ```text
 Laptop   ── homelab-mem ──┐
@@ -19,6 +19,8 @@ Server   ── homelab-mem ──┘
 Each session is stored once: your requests plus the assistant's final answer, not the full conversation. Syncing again
 updates that memory. You can also save notes and handoffs by hand. Memories are grouped by project folder name, so use
 the same folder name on every machine.
+
+All coding tools share the same memories. A label shows which one each came from: `claude-code`, `opencode` or `codex`.
 
 ## Set up the server
 
@@ -84,13 +86,15 @@ The server receives nothing until a machine has the homelab-mem skill. You need 
    python3 ~/.claude/skills/homelab-mem/client.py sync
    ```
 
-   `setup` adds a `SessionEnd` hook to `~/.claude/settings.json`. `check` only lists what is missing; `sync` sends it.
+   `setup` turns on automatic sync in Claude Code, OpenCode and Codex, whichever are installed. `check` only lists what is missing; `sync` sends it.
 
-4. **Restart Claude Code from that same terminal.** Terminals that were already open do not have the new variables.
+4. **Restart your coding tools from that same terminal.** Terminals that were already open do not have the new variables.
+   For OpenCode, run `opencode service restart`, which interrupts any running OpenCode session. In Codex, run `/hooks`
+   once and trust the new hook.
 
-Sessions now sync when a Claude Code session ends. OpenCode v2 sessions are sent at the same time, but OpenCode does
-not start a sync by itself. The [homelab-mem README](https://github.com/binjuhor/homelab-mem#readme) covers OpenCode,
-IDE and desktop apps, and importing an old claude-mem database.
+Sessions now sync by themselves: when a Claude Code or Codex session ends, and about 30 seconds after OpenCode finishes
+answering. The [homelab-mem README](https://github.com/binjuhor/homelab-mem#readme) covers each tool, IDE and desktop
+apps, and importing an old claude-mem database.
 
 ## Everyday use
 
@@ -185,7 +189,15 @@ docker compose up -d
 docker compose restart api
 ```
 
-Update the skill on each machine with `git -C ~/.claude/skills/homelab-mem pull`.
+Update the skill on each machine, then run `setup` again to add anything new:
+
+```bash
+git -C ~/.claude/skills/homelab-mem pull
+python3 ~/.claude/skills/homelab-mem/client.py setup
+```
+
+If you used an earlier version without tool labels, run `client.py sync` once on each machine, after updating the server.
+It labels the sessions still stored there. Older memories without a stored session stay unlabelled.
 
 ## API
 
@@ -199,7 +211,7 @@ Every `/memories` endpoint needs an `Authorization: Bearer API_TOKEN` header. In
 | `GET /memories/recent` | Latest memories of a project |
 | `GET /memories/search` | Search the text of a project's memories |
 | `GET /memories` | List with filters, sorting and paging |
-| `GET /memories/facets` | Counts by project, machine and kind |
+| `GET /memories/facets` | Counts by project, machine, kind and tool |
 | `POST /memories/bulk` | Trash, restore or permanently delete |
 | `POST /memories/merge` | Move all memories of one project into another |
 

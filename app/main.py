@@ -35,6 +35,8 @@ def init_db():
         """)
         # Rows with deleted_at set are in the trash: hidden from clients, still restorable.
         cur.execute("ALTER TABLE memories ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;")
+        # The coding tool a memory came from. NULL when unknown, such as for older memories.
+        cur.execute("ALTER TABLE memories ADD COLUMN IF NOT EXISTS tool TEXT;")
         # One memory per Claude session, so syncing again updates it instead of adding another.
         cur.execute("ALTER TABLE memories ADD COLUMN IF NOT EXISTS session_id TEXT;")
         cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS memories_session_id_key ON memories (session_id);")
@@ -47,6 +49,7 @@ class MemoryIn(BaseModel):
     machine: str = "unknown"
     kind: str = "note"
     content: str
+    tool: Optional[str] = None
     created_at: Optional[datetime] = None
     session_id: Optional[str] = None
 
@@ -67,6 +70,7 @@ class MemoryFilter(BaseModel):
     project: Optional[str] = None
     machine: Optional[str] = None
     kind: Optional[str] = None
+    tool: Optional[str] = None
     q: Optional[str] = None
     before: Optional[date] = None
     trashed: bool = False
@@ -99,7 +103,7 @@ SORT_SQL = {
 def build_where(f: MemoryFilter):
     clauses = ["deleted_at IS NOT NULL" if f.trashed else "deleted_at IS NULL"]
     params = []
-    for column in ("project", "machine", "kind"):
+    for column in ("project", "machine", "kind", "tool"):
         value = getattr(f, column)
         if value:
             clauses.append(f"{column} = %s")
@@ -134,10 +138,14 @@ def store_memory(cur, item: MemoryIn, only_missing: bool = False):
         cur.execute("SELECT 1 FROM purged_sessions WHERE session_id = %s", (item.session_id,))
         if cur.fetchone():
             return "purged", None
-        cur.execute("SELECT id, content FROM memories WHERE session_id = %s", (item.session_id,))
+        cur.execute("SELECT id, content, tool FROM memories WHERE session_id = %s", (item.session_id,))
         existing = cur.fetchone()
         if existing and (only_missing or existing["content"] == item.content):
-            return "unchanged", existing["id"]
+            if only_missing or not item.tool or existing["tool"] == item.tool:
+                return "unchanged", existing["id"]
+            # Only the label is new. Leave the project alone, as it may have been merged into another one.
+            cur.execute("UPDATE memories SET tool = %s WHERE id = %s", (item.tool, existing["id"]))
+            return "updated", existing["id"]
     elif item.created_at:
         # Imports carry the original timestamp, so the same moment and title means the same memory.
         cur.execute(
@@ -149,12 +157,12 @@ def store_memory(cur, item: MemoryIn, only_missing: bool = False):
         if existing:
             return "unchanged", existing["id"]
     cur.execute(
-        "INSERT INTO memories (project, machine, kind, content, created_at, session_id) "
-        "VALUES (%s, %s, %s, %s, COALESCE(%s, NOW()), %s) "
+        "INSERT INTO memories (project, machine, kind, tool, content, created_at, session_id) "
+        "VALUES (%s, %s, %s, %s, %s, COALESCE(%s, NOW()), %s) "
         "ON CONFLICT (session_id) DO UPDATE SET project = EXCLUDED.project, machine = EXCLUDED.machine, "
-        "kind = EXCLUDED.kind, content = EXCLUDED.content, created_at = EXCLUDED.created_at "
+        "kind = EXCLUDED.kind, tool = COALESCE(EXCLUDED.tool, memories.tool), content = EXCLUDED.content, created_at = EXCLUDED.created_at "
         "RETURNING id, (xmax = 0) AS inserted",
-        (item.project, item.machine, item.kind, item.content, item.created_at, item.session_id),
+        (item.project, item.machine, item.kind, item.tool, item.content, item.created_at, item.session_id),
     )
     row = cur.fetchone()
     return ("saved" if row["inserted"] else "updated"), row["id"]
@@ -179,7 +187,7 @@ def get_recent(project: str, limit: int = 10, authorization: str = Header(defaul
     check_auth(authorization)
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
-            "SELECT machine, kind, content, created_at FROM memories WHERE project = %s AND deleted_at IS NULL ORDER BY created_at DESC LIMIT %s",
+            "SELECT machine, kind, tool, content, created_at FROM memories WHERE project = %s AND deleted_at IS NULL ORDER BY created_at DESC LIMIT %s",
             (project, limit)
         )
         return cur.fetchall()
@@ -189,7 +197,7 @@ def search_memories(project: str, q: str, authorization: str = Header(default=""
     check_auth(authorization)
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
-            "SELECT machine, kind, content, created_at FROM memories WHERE project = %s AND deleted_at IS NULL AND content ILIKE %s ORDER BY created_at DESC LIMIT 15",
+            "SELECT machine, kind, tool, content, created_at FROM memories WHERE project = %s AND deleted_at IS NULL AND content ILIKE %s ORDER BY created_at DESC LIMIT 15",
             (project, f"%{q}%")
         )
         return cur.fetchall()
@@ -199,6 +207,7 @@ def list_memories(
     project: Optional[str] = None,
     machine: Optional[str] = None,
     kind: Optional[str] = None,
+    tool: Optional[str] = None,
     q: Optional[str] = None,
     before: Optional[date] = None,
     trashed: bool = False,
@@ -207,13 +216,13 @@ def list_memories(
     offset: int = Query(default=0, ge=0),
 ):
     where, params = build_where(MemoryFilter(
-        project=project, machine=machine, kind=kind, q=q, before=before, trashed=trashed,
+        project=project, machine=machine, kind=kind, tool=tool, q=q, before=before, trashed=trashed,
     ))
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(f"SELECT COUNT(*) AS total FROM memories WHERE {where}", params)
         total = cur.fetchone()["total"]
         cur.execute(
-            "SELECT id, project, machine, kind, content, created_at FROM memories "
+            "SELECT id, project, machine, kind, tool, content, created_at FROM memories "
             f"WHERE {where} ORDER BY {SORT_SQL[sort]} LIMIT %s OFFSET %s",
             [*params, limit, offset],
         )
@@ -224,7 +233,7 @@ def get_facets(trashed: bool = False):
     where, _ = build_where(MemoryFilter(trashed=trashed))
     with get_conn() as conn, conn.cursor() as cur:
         facets = {}
-        for column in ("project", "machine", "kind"):
+        for column in ("project", "machine", "kind", "tool"):
             cur.execute(
                 f"SELECT {column} AS value, COUNT(*) AS count FROM memories "
                 f"WHERE {where} AND {column} IS NOT NULL GROUP BY {column} ORDER BY count DESC, value"

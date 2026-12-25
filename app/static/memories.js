@@ -1,6 +1,6 @@
 const PAGE_SIZE = 50;
 const TOKEN_KEY = "claude-mem-token";
-const FILTER_IDS = ["q", "kind", "machine", "before"];
+const FILTER_IDS = ["q", "kind", "tool", "machine", "before"];
 
 const $ = (id) => document.getElementById(id);
 const number = new Intl.NumberFormat();
@@ -140,6 +140,7 @@ function renderMemory(memory) {
         textContent: [
           memory.project,
           memory.kind,
+          memory.tool,
           memory.machine,
           memory.created_at && dateTime.format(new Date(memory.created_at)),
           `${number.format(memory.content.length)} characters`,
@@ -249,6 +250,7 @@ async function loadFacets() {
   state.projects = facets.project;
   renderProjects();
   renderSelect("kind", "All kinds", facets.kind);
+  renderSelect("tool", "All tools", facets.tool ?? []); // Missing until an updated API is restarted.
   renderSelect("machine", "All machines", facets.machine);
   $("count-active").textContent = number.format(facets.totals.active);
   $("count-trash").textContent = number.format(facets.totals.trashed);
@@ -283,6 +285,7 @@ function describeFilter(filter) {
   const parts = [
     filter.project && `project "${filter.project}"`,
     filter.kind && `kind "${filter.kind}"`,
+    filter.tool && `tool "${filter.tool}"`,
     filter.machine && `machine "${filter.machine}"`,
     filter.before && `created before ${filter.before}`,
     filter.q && `containing "${filter.q}"`,
@@ -390,7 +393,7 @@ $("q").addEventListener("input", () => {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(onFilterChange, 300);
 });
-for (const id of ["kind", "machine", "before", "sort"]) $(id).addEventListener("change", onFilterChange);
+for (const id of ["kind", "tool", "machine", "before", "sort"]) $(id).addEventListener("change", onFilterChange);
 // Browsers often open the calendar only from its small icon, so open it from anywhere in the field.
 $("before").addEventListener("click", () => $("before").showPicker?.());
 $("before-preset").addEventListener("change", (event) => {

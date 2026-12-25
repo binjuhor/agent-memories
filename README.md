@@ -66,8 +66,8 @@ The server receives nothing until a machine has the agent-memory skill. You need
 1. **Install the skill:**
 
    ```bash
-   mkdir -p ~/.claude/skills
-   git clone git@github.com:binjuhor/agent-memory-skill.git ~/.claude/skills/agent-memory
+   mkdir -p ~/.agents/skills
+   git clone git@github.com:binjuhor/agent-memory-skill.git ~/.agents/skills/agent-memory
    ```
 
 2. **Add the server to `~/.zshrc`** (or `~/.bashrc`). The token is the server's `API_TOKEN`:
@@ -81,10 +81,11 @@ The server receives nothing until a machine has the agent-memory skill. You need
 
    ```bash
    source ~/.zshrc
-   python3 ~/.claude/skills/agent-memory/client.py setup
+   python3 ~/.agents/skills/agent-memory/client.py setup
    ```
 
-   `setup` covers Claude Code, OpenCode and Codex, whichever are installed.
+   `setup` covers Claude Code, OpenCode and Codex, whichever are installed, and links the skill into `~/.claude/skills` for
+   Claude Code.
 
 4. **Restart your coding tools from that same terminal.** Terminals that were already open do not have the new variables.
    For OpenCode, run `opencode service restart`, which interrupts any running OpenCode session. In Codex, run `/hooks`
@@ -104,12 +105,12 @@ Automatic sync only covers recent sessions, so do this once on each machine:
 | [claude-mem](https://github.com/thedotmack/claude-mem) | `client.py import-claude-mem` | Its finished memories, plus sessions that only have prompts |
 
 ```bash
-python3 ~/.claude/skills/agent-memory/client.py check   # list what is missing
-python3 ~/.claude/skills/agent-memory/client.py sync
+python3 ~/.agents/skills/agent-memory/client.py check   # list what is missing
+python3 ~/.agents/skills/agent-memory/client.py sync
 
 # Only if you used claude-mem:
-python3 ~/.claude/skills/agent-memory/client.py import-claude-mem --dry-run
-python3 ~/.claude/skills/agent-memory/client.py import-claude-mem
+python3 ~/.agents/skills/agent-memory/client.py import-claude-mem --dry-run
+python3 ~/.agents/skills/agent-memory/client.py import-claude-mem
 ```
 
 Run `sync` first, because its sessions are more complete than the prompts in claude-mem. This server replaces claude-mem,
@@ -123,9 +124,9 @@ so you can uninstall that plugin once its memories are in the dashboard.
 Run these inside a project folder, or ask the assistant to do it for you:
 
 ```bash
-python3 ~/.claude/skills/agent-memory/client.py recent
-python3 ~/.claude/skills/agent-memory/client.py search "nginx"
-python3 ~/.claude/skills/agent-memory/client.py save handoff "Login works; next step is adding tests"
+python3 ~/.agents/skills/agent-memory/client.py recent
+python3 ~/.agents/skills/agent-memory/client.py search "nginx"
+python3 ~/.agents/skills/agent-memory/client.py save handoff "Login works; next step is adding tests"
 ```
 
 In the dashboard you can search and filter memories, move them to the trash, restore them, or delete them permanently.
@@ -214,12 +215,12 @@ docker compose restart api
 Update the skill on each machine, then run `setup` again to add anything new:
 
 ```bash
-git -C ~/.claude/skills/agent-memory pull
-python3 ~/.claude/skills/agent-memory/client.py setup
+git -C ~/.agents/skills/agent-memory pull
+python3 ~/.agents/skills/agent-memory/client.py setup
 ```
 
-If a machine still has the skill under its old name, `homelab-mem`, follow
-[Moving from homelab-mem](https://github.com/binjuhor/agent-memory-skill#moving-from-homelab-mem) once instead.
+If a machine still has the skill in `~/.claude/skills`, or under its old name `homelab-mem`, follow
+[Updating](https://github.com/binjuhor/agent-memory-skill#updating) in the skill's README once instead.
 
 If you used an earlier version without tool labels, run `client.py sync` once on each machine, after updating the server.
 It labels the sessions still stored there. Older memories without a stored session stay unlabelled.

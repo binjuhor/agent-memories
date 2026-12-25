@@ -1,0 +1,56 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Never run two deploys at once, and never cancel one halfway.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TARGET: ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}
+      WORK_DIR: ${{ secrets.WORK_DIR }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check syntax
+        run: |
+          python3 -m py_compile app/main.py
+          bash -n scripts/backup-database.sh
+
+      - name: Set up SSH
+        env:
+          PRIVATE_KEY: ${{ secrets.PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 ~/.ssh
+          (umask 077; printf '%s\n' "$PRIVATE_KEY" > ~/.ssh/id_ed25519)
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+
+      # Only the listed paths are sent, so --delete can never reach .env or data/ on the server.
+      - name: Upload code
+        run: |
+          rsync -rlptvz --delete --exclude='__pycache__' \
+            app scripts compose.yml "$TARGET:$WORK_DIR/"
+
+      - name: Restart containers
+        run: |
+          ssh "$TARGET" "cd '$WORK_DIR' && docker compose up -d && docker compose restart api"
+
+      - name: Check health
+        run: |
+          ssh "$TARGET" "curl -fsS --retry 30 --retry-delay 2 --retry-all-errors http://localhost:8765/health" || {
+            ssh "$TARGET" "docker logs --tail 50 agent-mem"
+            exit 1
+          }

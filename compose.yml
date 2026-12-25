@@ -1,6 +1,7 @@
 services:
   db:
     image: pgvector/pgvector:pg16
+    container_name: ${COMPOSE_PROJECT_NAME}-db
     restart: unless-stopped
     environment:
       POSTGRES_USER: claude
@@ -11,6 +12,7 @@ services:
 
   api:
     image: python:3.11-slim
+    container_name: ${COMPOSE_PROJECT_NAME}
     restart: unless-stopped
     working_dir: /app
     volumes:

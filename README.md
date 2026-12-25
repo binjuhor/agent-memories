@@ -77,24 +77,46 @@ The server receives nothing until a machine has the agent-memory skill. You need
    export CLAUDE_MEM_TOKEN="your_api_token"
    ```
 
-3. **Load the settings, turn on automatic sync, and send existing sessions:**
+3. **Load the settings and turn on automatic sync:**
 
    ```bash
    source ~/.zshrc
    python3 ~/.claude/skills/agent-memory/client.py setup
-   python3 ~/.claude/skills/agent-memory/client.py check
-   python3 ~/.claude/skills/agent-memory/client.py sync
    ```
 
-   `setup` turns on automatic sync in Claude Code, OpenCode and Codex, whichever are installed. `check` only lists what is missing; `sync` sends it.
+   `setup` covers Claude Code, OpenCode and Codex, whichever are installed.
 
 4. **Restart your coding tools from that same terminal.** Terminals that were already open do not have the new variables.
    For OpenCode, run `opencode service restart`, which interrupts any running OpenCode session. In Codex, run `/hooks`
    once and trust the new hook.
 
 Sessions now sync by themselves: when a Claude Code or Codex session ends, and about 30 seconds after OpenCode finishes
-answering. The [agent-memory README](https://github.com/binjuhor/agent-memory-skill#readme) covers each tool, IDE and desktop
-apps, and importing an old claude-mem database.
+answering. The [agent-memory README](https://github.com/binjuhor/agent-memory-skill#readme) covers each tool, and IDE and
+desktop apps.
+
+### Bring in your existing history
+
+Automatic sync only covers recent sessions, so do this once on each machine:
+
+| History from | Command | What is sent |
+|---|---|---|
+| Claude Code, OpenCode v2, Codex | `client.py sync` | Every session still stored on this machine, from all three tools at once |
+| [claude-mem](https://github.com/thedotmack/claude-mem) | `client.py import-claude-mem` | Its finished memories, plus sessions that only have prompts |
+
+```bash
+python3 ~/.claude/skills/agent-memory/client.py check   # list what is missing
+python3 ~/.claude/skills/agent-memory/client.py sync
+
+# Only if you used claude-mem:
+python3 ~/.claude/skills/agent-memory/client.py import-claude-mem --dry-run
+python3 ~/.claude/skills/agent-memory/client.py import-claude-mem
+```
+
+Run `sync` first, because its sessions are more complete than the prompts in claude-mem. This server replaces claude-mem,
+so you can uninstall that plugin once its memories are in the dashboard.
+
+> **Import claude-mem before merging projects.** After a merge, importing the same database again adds its memories a
+> second time under the old project name. It also brings back claude-mem memories you permanently deleted.
 
 ## Everyday use
 

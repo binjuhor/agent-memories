@@ -241,3 +241,7 @@ Changes in `app/static/` show up after a browser refresh. After changing `app/ma
 | `Not configured: set CLAUDE_MEM_SERVER and CLAUDE_MEM_TOKEN` | Exit Claude Code, run `source ~/.zshrc`, and start it again from that terminal. |
 | `Server answered 401` | `CLAUDE_MEM_TOKEN` does not match the server's `API_TOKEN`. |
 | Sessions are missing | Read `~/.claude/agent-memory.log`, then run `client.py check`. |
+
+## Contact
+
+Binjuhor - [hi@binjuhor.com](mailto:hi@binjuhor.com)

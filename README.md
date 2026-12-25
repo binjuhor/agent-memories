@@ -1,4 +1,4 @@
-# claude-cloud-mem
+# agent-memories
 
 A small self-hosted server that gives your AI coding sessions one shared memory across all your machines. Work on a
 laptop, continue on a server, and look up what was done, decided or fixed on either one.
@@ -7,13 +7,13 @@ It has two parts:
 
 | Part | Where it runs | What it does |
 |---|---|---|
-| **claude-cloud-mem** (this repo) | One server | Stores memories in PostgreSQL, with an HTTP API and a web dashboard |
-| **[homelab-mem](https://github.com/binjuhor/homelab-mem)** | Every machine you code on | Skill that sends Claude Code, OpenCode and Codex sessions to the server, and searches them |
+| **agent-memories** (this repo) | One server | Stores memories in PostgreSQL, with an HTTP API and a web dashboard |
+| **[agent-memory](https://github.com/binjuhor/agent-memory-skill)** | Every machine you code on | Skill that sends Claude Code, OpenCode and Codex sessions to the server, and searches them |
 
 ```text
-Laptop   ── homelab-mem ──┐
-Desktop  ── homelab-mem ──┼── HTTP + token ──> API and dashboard (:8765) ──> PostgreSQL
-Server   ── homelab-mem ──┘
+Laptop   ── agent-memory ──┐
+Desktop  ── agent-memory ──┼── HTTP + token ──> API and dashboard (:8765) ──> PostgreSQL
+Server   ── agent-memory ──┘
 ```
 
 Each session is stored once: your requests plus the assistant's final answer, not the full conversation. Syncing again
@@ -30,8 +30,8 @@ and an SSH key on each machine.
 1. **Get the code and create the settings file:**
 
    ```bash
-   git clone git@github.com:binjuhor/claude-cloud-mem.git
-   cd claude-cloud-mem
+   git clone git@github.com:binjuhor/agent-memories.git
+   cd agent-memories
    cp .env.example .env
    chmod 600 .env
    ```
@@ -61,13 +61,13 @@ and an SSH key on each machine.
 
 ## Set up each machine
 
-The server receives nothing until a machine has the homelab-mem skill. You need Git and Python 3.9 or newer.
+The server receives nothing until a machine has the agent-memory skill. You need Git and Python 3.9 or newer.
 
 1. **Install the skill:**
 
    ```bash
    mkdir -p ~/.claude/skills
-   git clone git@github.com:binjuhor/homelab-mem.git ~/.claude/skills/homelab-mem
+   git clone git@github.com:binjuhor/agent-memory-skill.git ~/.claude/skills/agent-memory
    ```
 
 2. **Add the server to `~/.zshrc`** (or `~/.bashrc`). The token is the server's `API_TOKEN`:
@@ -81,9 +81,9 @@ The server receives nothing until a machine has the homelab-mem skill. You need 
 
    ```bash
    source ~/.zshrc
-   python3 ~/.claude/skills/homelab-mem/client.py setup
-   python3 ~/.claude/skills/homelab-mem/client.py check
-   python3 ~/.claude/skills/homelab-mem/client.py sync
+   python3 ~/.claude/skills/agent-memory/client.py setup
+   python3 ~/.claude/skills/agent-memory/client.py check
+   python3 ~/.claude/skills/agent-memory/client.py sync
    ```
 
    `setup` turns on automatic sync in Claude Code, OpenCode and Codex, whichever are installed. `check` only lists what is missing; `sync` sends it.
@@ -93,7 +93,7 @@ The server receives nothing until a machine has the homelab-mem skill. You need 
    once and trust the new hook.
 
 Sessions now sync by themselves: when a Claude Code or Codex session ends, and about 30 seconds after OpenCode finishes
-answering. The [homelab-mem README](https://github.com/binjuhor/homelab-mem#readme) covers each tool, IDE and desktop
+answering. The [agent-memory README](https://github.com/binjuhor/agent-memory-skill#readme) covers each tool, IDE and desktop
 apps, and importing an old claude-mem database.
 
 ## Everyday use
@@ -101,9 +101,9 @@ apps, and importing an old claude-mem database.
 Run these inside a project folder, or ask the assistant to do it for you:
 
 ```bash
-python3 ~/.claude/skills/homelab-mem/client.py recent
-python3 ~/.claude/skills/homelab-mem/client.py search "nginx"
-python3 ~/.claude/skills/homelab-mem/client.py save handoff "Login works; next step is adding tests"
+python3 ~/.claude/skills/agent-memory/client.py recent
+python3 ~/.claude/skills/agent-memory/client.py search "nginx"
+python3 ~/.claude/skills/agent-memory/client.py save handoff "Login works; next step is adding tests"
 ```
 
 In the dashboard you can search and filter memories, move them to the trash, restore them, or delete them permanently.
@@ -125,7 +125,7 @@ Dumps go to `~/backups/claude-cloud-mem` and are deleted after 14 days. Pass ano
 set `KEEP_DAYS` to change that. To back up every night at 03:00, add this with `crontab -e`:
 
 ```cron
-0 3 * * * /path/to/claude-cloud-mem/scripts/backup-database.sh >> $HOME/claude-cloud-mem-backup.log 2>&1
+0 3 * * * /path/to/agent-memories/scripts/backup-database.sh >> $HOME/agent-memories-backup.log 2>&1
 ```
 
 Restoring **replaces the current memories** with those in the dump. Run it from the project folder:
@@ -157,8 +157,8 @@ different CPU type, such as ARM.
 3. **On the new server, restore the dump before starting the API:**
 
    ```bash
-   git clone git@github.com:binjuhor/claude-cloud-mem.git
-   cd claude-cloud-mem
+   git clone git@github.com:binjuhor/agent-memories.git
+   cd agent-memories
    mv ~/.env .env
    chmod 600 .env
    docker compose up -d db
@@ -192,9 +192,12 @@ docker compose restart api
 Update the skill on each machine, then run `setup` again to add anything new:
 
 ```bash
-git -C ~/.claude/skills/homelab-mem pull
-python3 ~/.claude/skills/homelab-mem/client.py setup
+git -C ~/.claude/skills/agent-memory pull
+python3 ~/.claude/skills/agent-memory/client.py setup
 ```
+
+If a machine still has the skill under its old name, `homelab-mem`, follow
+[Moving from homelab-mem](https://github.com/binjuhor/agent-memory-skill#moving-from-homelab-mem) once instead.
 
 If you used an earlier version without tool labels, run `client.py sync` once on each machine, after updating the server.
 It labels the sessions still stored there. Older memories without a stored session stay unlabelled.
@@ -237,4 +240,4 @@ Changes in `app/static/` show up after a browser refresh. After changing `app/ma
 | API logs show `connection refused` on first start | The database was still starting. The API restarts by itself; wait a few seconds. |
 | `Not configured: set CLAUDE_MEM_SERVER and CLAUDE_MEM_TOKEN` | Exit Claude Code, run `source ~/.zshrc`, and start it again from that terminal. |
 | `Server answered 401` | `CLAUDE_MEM_TOKEN` does not match the server's `API_TOKEN`. |
-| Sessions are missing | Read `~/.claude/homelab-mem.log`, then run `client.py check`. |
+| Sessions are missing | Read `~/.claude/agent-memory.log`, then run `client.py check`. |

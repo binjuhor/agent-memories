@@ -268,3 +268,7 @@ Changes in `app/static/` show up after a browser refresh. After changing `app/ma
 ## Contact
 
 Binjuhor - [hi@binjuhor.com](mailto:hi@binjuhor.com)
+
+## License
+
+[MIT](LICENSE.md)

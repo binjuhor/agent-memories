@@ -83,8 +83,10 @@ aside {
 #list input { margin-top: 3px; }
 summary { cursor: pointer; font-weight: 600; overflow-wrap: anywhere; }
 .meta { color: var(--muted); font-size: .85rem; overflow-wrap: anywhere; }
-.content { overflow-wrap: anywhere; max-width: 80ch; margin: 8px 0 12px; }
+.content { overflow-wrap: anywhere; margin: 8px 0 12px; }
 .content > * { margin: 0 0 10px; }
+/* Text keeps a readable line length, while tables use the full width. */
+.content > :not(.table) { max-width: 80ch; }
 .content :is(h2, h3, h4, h5, h6) { font-size: 1rem; margin: 16px 0 6px; }
 .content h2 { font-size: 1.2rem; }
 .content h3 { font-size: 1.1rem; }
@@ -101,7 +103,7 @@ summary { cursor: pointer; font-weight: 600; overflow-wrap: anywhere; }
 .content blockquote > * { margin: 0 0 6px; }
 .content hr { border: 0; border-top: 1px solid var(--line); }
 .content .table { overflow-x: auto; }
-.content table { border-collapse: collapse; overflow-wrap: normal; }
+.content table { width: 100%; border-collapse: collapse; overflow-wrap: normal; }
 .content :is(th, td) { padding: 5px 10px; text-align: left; vertical-align: top; border: 1px solid var(--line); }
 .content th { background: var(--code); }
 .content .center { text-align: center; }

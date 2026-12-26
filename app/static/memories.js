@@ -1,3 +1,6 @@
+import { element } from "./dom.js";
+import { plainText, renderMarkdown } from "./markdown.js";
+
 const PAGE_SIZE = 50;
 const TOKEN_KEY = "claude-mem-token";
 const FILTER_IDS = ["q", "kind", "tool", "machine", "before"];
@@ -54,12 +57,6 @@ function currentFilter() {
 
 function plural(count) {
   return `${number.format(count)} ${count === 1 ? "memory" : "memories"}`;
-}
-
-function element(tag, props = {}, ...children) {
-  const node = Object.assign(document.createElement(tag), props);
-  node.append(...children);
-  return node;
 }
 
 function showStatus(message, isError = false) {
@@ -123,7 +120,12 @@ function renderMergeButton() {
 
 function renderMemory(memory) {
   const [firstLine] = memory.content.split(/ \| |\n/, 1);
-  const title = firstLine.length > 160 ? `${firstLine.slice(0, 160)}…` : firstLine;
+  const plain = plainText(firstLine);
+  const title = plain.length > 160 ? `${plain.slice(0, 160)}…` : plain;
+  const content = element("div", { className: "content" });
+  const details = element("details", {}, element("summary", { textContent: title || "(empty)" }), content);
+  // Formatting waits until a memory is opened, which keeps pages of long memories fast.
+  details.addEventListener("toggle", () => content.append(...renderMarkdown(memory.content)), { once: true });
   const checkbox = element("input", {
     type: "checkbox",
     checked: state.allMatching || state.selected.has(memory.id),
@@ -132,9 +134,7 @@ function renderMemory(memory) {
   const row = element("li", { className: checkbox.checked ? "selected" : "" },
     checkbox,
     element("div", {},
-      element("details", {},
-        element("summary", { textContent: title || "(empty)" }),
-        element("p", { className: "content", textContent: memory.content })),
+      details,
       element("div", {
         className: "meta",
         textContent: [
